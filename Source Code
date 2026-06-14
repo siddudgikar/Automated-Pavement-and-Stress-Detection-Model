@@ -1,0 +1,105 @@
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
+#include <OneWire.h>
+#include <DallasTemperature.h>
+
+// --- PIN DEFINITIONS ---
+const int VIBRATION_PIN = 3;     
+const int MOISTURE_PIN = A0;     
+const int ONE_WIRE_BUS = 2;      
+
+// --- INSTANCE INITIALIZATIONS ---
+LiquidCrystal_I2C lcd(0x27, 16, 2); 
+OneWire oneWire(ONE_WIRE_BUS);
+DallasTemperature sensors(&oneWire);
+
+// --- CALIBRATION CONSTANTS ---
+const int DRY_THRESHOLD = 800;   
+const int WET_THRESHOLD = 300;   
+
+// --- DRAMATIC TIMING VARIABLES ---
+unsigned long lastVibrationTime = 0;
+const unsigned long HOLD_DURATION = 3000; // Hold the alert spike for 3000 milliseconds (3 seconds)
+
+void setup() {
+  Serial.begin(9600);
+  pinMode(VIBRATION_PIN, INPUT);
+  sensors.begin();
+  lcd.init();
+  lcd.backlight();
+  
+  lcd.setCursor(0, 0);
+  lcd.print(" SMART ROAD SYS ");
+  lcd.setCursor(0, 1);
+  lcd.print(" DEPLOYED...    ");
+  delay(2000);
+  lcd.clear();
+}
+
+void loop() {
+  // 1. DATA ACQUISITION
+  int vibState = digitalRead(VIBRATION_PIN);
+  
+  int rawMoisture = analogRead(MOISTURE_PIN);
+  int moisturePerc = map(rawMoisture, DRY_THRESHOLD, WET_THRESHOLD, 0, 100);
+  moisturePerc = constrain(moisturePerc, 0, 100); 
+  
+  sensors.requestTemperatures();
+  float temperatureC = sensors.getTempCByIndex(0);
+  if (temperatureC == DEVICE_DISCONNECTED_C) {
+    temperatureC = 25.0; 
+  }
+
+  // --- THE DRAMATIC LATCH LOGIC ---
+  // If a vibration is detected right now, record the exact timestamp
+  if (vibState == HIGH) {
+    lastVibrationTime = millis(); 
+  }
+
+  // Check if we are still within the 3-second window since the last shake
+  bool isVibratingActive = (millis() - lastVibrationTime < HOLD_DURATION);
+
+  // 2. PREDICTIVE ALGORITHM
+  // Wet base risk sets it at 70%
+  int failureRisk = map(moisturePerc, 0, 100, 10, 70); 
+  
+  // Temperature stress factor
+  if (temperatureC > 40.0 || temperatureC < 15.0) {
+    failureRisk += 10; 
+  }
+  
+  // Dynamic Vibration factor -> If shaken within the last 3 seconds, force add 20% risk!
+  if (isVibratingActive) {
+    failureRisk += 20; 
+  }
+  
+  // Cap it perfectly for presentation bounds
+  failureRisk = constrain(failureRisk, 10, 95); 
+
+  // 3. SERIAL PLOTTER DATA (Outputs smooth wide blocks instead of microscopic spikes)
+  if (isVibratingActive) {
+    Serial.println(100); 
+  } else {
+    Serial.println(0);
+  }
+
+  // 4. LOCAL TELEMETRY OUTPUT (LCD SCREEN)
+  lcd.setCursor(0, 0);
+  lcd.print("ROAD RISK: ");
+  lcd.print(failureRisk);
+  lcd.print("%   "); 
+  
+  lcd.setCursor(0, 1);
+  // Show a dramatic structural warning text when shaken in water
+  if (isVibratingActive && moisturePerc > 70) {
+    lcd.print("ALERT: CRITICAL!"); 
+  } else if (failureRisk >= 60) {
+    lcd.print("ALERT: SUB-BASE "); 
+  } else if (failureRisk >= 35) {
+    lcd.print("COND: MONITOR   ");
+  } else {
+    lcd.print("STATUS: STABLE  ");
+  }
+
+  delay(20); 
+}
